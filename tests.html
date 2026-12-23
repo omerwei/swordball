@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Game 1 movement tests</title>
+  <style>body { font: 14px Consolas, monospace; background: #10141c; color: #ddd; padding: 16px; } .fail { color: #ff5d73; } .pass { color: #6dffa0; }</style>
+</head>
+<body>
+  <h1 id="summary">Running…</h1>
+  <pre id="out"></pre>
+  <script src="js/movement.js"></script>
+  <script src="js/map.js"></script>
+  <script src="js/ball.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/arena.js"></script>
+  <script src="js/style.js"></script>
+  <script src="js/sword.js"></script>
+  <script src="js/combat.js"></script>
+  <script src="js/modes.js"></script>
+  <script src="js/tutorial.js"></script>
+  <script>
+    const { CONFIG, vec, box, prism, trace, sphereTrace, createPlayer, knock, move } = G1.movement;
+    const dt = 1 / CONFIG.tickRate;
+    const EAST = -Math.PI / 2;
+    const results = [];
+    const test = (name, fn) => {
+      try { fn(); results.push({ name, ok: true }); }
+      catch (e) { results.push({ name, ok: false, error: e.message }); }
+    };
+    const check = (ok, message) => { if (!ok) throw new Error(message); };
+    const near = (a, b, tolerance, label) => check(Math.abs(a - b) <= tolerance, `${label}: expected ${b}, got ${a}`);
+    const speed = (p) => Math.hypot(p.vel.x, p.vel.z);
+
+    const floor = box(-5000, -64, -5000, 5000, 0, 5000);
+    const run = (p, brushes, ticks, cmd = {}, onTick) => {
+      for (let i = 0; i < ticks; i++) {
+        move(p, { forward: 0, side: 0, yaw: EAST, ...(typeof cmd === 'function' ? cmd(i, p) : cmd) }, brushes, dt);
+        if (onTick) onTick(p);
+      }
+      return p;
+    };
+    const standing = (brushes, x = 0, z = 0) => run(createPlayer(vec(x, 1, z)), brushes, 20);
+
+    test('spawn is clear and lands on the platform', () => {
+      const { brushes, spawn } = G1.map;
+      check(!trace(brushes, spawn, spawn, CONFIG.standHeight).startSolid, 'spawn is inside a brush');
+      const p = standing(brushes, spawn.x, spawn.z);
+      check(p.onGround, 'not on ground');
+      near(p.pos.y, 0, 0.1, 'height');
+    });
+
+    test('runs at 250, sprints at 320, and friction stops you', () => {
+      const p = standing([floor]);
+      run(p, [floor], 100, { forward: 1 });
+      near(speed(p), 250, 0.5, 'run speed');
+      run(p, [floor], 100, { forward: 1, sprint: true });
+      near(speed(p), 320, 0.5, 'sprint speed');
+      run(p, [floor], 100);
+      near(speed(p), 0, 0.001, 'stopped speed');
+    });
+
+    test('jump reaches 66 units and holding jump does not re-jump', () => {
+      const p = standing([floor]);
+      let apex = 0;
+      let takeoffs = 0;
+      let grounded = true;
+      run(p, [floor], 200, { jump: true }, () => {
+        apex = Math.max(apex, p.pos.y);
+        if (grounded && !p.onGround) takeoffs++;
+        grounded = p.onGround;
+      });
+      near(apex, 66, 1, 'apex');
+      near(takeoffs, 1, 0, 'takeoffs');
+    });
+
+    test('auto-hop keeps speed across landings', () => {
+      const p = standing([floor]);
+      run(p, [floor], 100, { forward: 1, sprint: true });
+      let takeoffs = 0;
+      let grounded = true;
+      run(p, [floor], 200, { jump: true, autoHop: true }, () => {
+        if (grounded && !p.onGround) takeoffs++;
+        grounded = p.onGround;
+      });
+      check(takeoffs >= 3, `only ${takeoffs} takeoffs`);
+      near(speed(p), 320, 0.5, 'speed after hopping');
+    });
+
+    test('air strafing gains speed beyond running speed', () => {
+      const p = standing([floor]);
+      run(p, [floor], 100, { forward: 1 });
+      let yaw = EAST;
+      run(p, [floor], 45, () => ({ jump: true, side: 1, yaw: (yaw -= 0.03) }));
+      check(!p.onGround && speed(p) > 270, `speed ${speed(p)}`);
+    });
+
+    test('jumping at a ledge mantles it; higher ledges need the double jump', () => {
+      const attempt = (top, doubleJump) => {
+        const ledge = box(100, 0, -100, 600, top, 100);
+        const p = standing([floor, ledge]);
+        run(p, [floor, ledge], 120, (i) => ({
+          forward: i < 80 ? 1 : 0, jump: (i >= 10 && i < 12) || (doubleJump && i >= 32 && i < 34),
+        }));
+        return p;
+      };
+      near(attempt(72, false).pos.y, 72, 0.1, 'crate height');
+      near(attempt(120, false).pos.y, 120, 0.1, 'mantled ledge height');
+      near(attempt(160, false).pos.y, 0, 0.1, 'too high for one jump');
+      near(attempt(160, true).pos.y, 160, 0.1, 'double jump and mantle');
+    });
+
+    test('one extra jump in the air adds 100 units, but not from the mouse wheel', () => {
+      const apex = (secondAt, wheel) => {
+        const p = standing([floor]);
+        let highest = 0;
+        run(p, [floor], 140, (i) => ({
+          jump: i < 2 || (i >= secondAt && i < secondAt + 2) || (i >= 80 && i < 82),
+          noAirJump: wheel && i >= 2,
+        }), () => { highest = Math.max(highest, p.pos.y); });
+        return highest;
+      };
+      near(apex(10), 166, 2, 'pressed while still rising');
+      near(apex(27), 166, 2, 'pressed at the top');
+      near(apex(45), 136, 3, 'pressed while falling adds a jump from there');
+      near(apex(27, true), 66, 1, 'wheel apex');
+    });
+
+    test('slam kills upward speed and drives you down until landing', () => {
+      const p = standing([floor]);
+      run(p, [floor], 15, (i) => ({ jump: i < 2 }));
+      const height = p.pos.y;
+      check(p.vel.y > 0, 'should still be rising');
+      run(p, [floor], 1, { slam: true, duck: true });
+      check(p.slamming && p.vel.y <= -CONFIG.slamSpeed && p.pos.y < height, `no slam: ${p.vel.y} at ${p.pos.y}`);
+      let landings = 0;
+      run(p, [floor], 20, { slam: true, duck: true }, () => {
+        if (p.slamLanded) landings++;
+      });
+      near(landings, 1, 0, 'landing reported once');
+      check(p.onGround && !p.slamming && p.ducked, 'should end crouched on the ground');
+      near(p.pos.y, 0, 0.1, 'on the floor');
+      run(p, [floor], 5);
+      run(p, [floor], 2, { slam: true, duck: true });
+      check(!p.slamming && p.onGround, 'slammed from the ground');
+
+      const high = createPlayer(vec(0, 600, 0));
+      run(high, [floor], 1, { slam: true });
+      run(high, [floor], 1, { jump: true });
+      check(high.slamming && high.airJumps === 1 && high.vel.y < -1000, 'a jump cancelled the slam');
+    });
+
+    test('coyote time allows a late jump off a ledge', () => {
+      const ledge = box(-200, -64, -100, 0, 0, 100);
+      const p = standing([ledge], -100);
+      let airTicks = 0;
+      run(p, [ledge], 60, () => {
+        if (!p.onGround) airTicks++;
+        return { forward: 1, jump: airTicks === 7 };
+      });
+      check(p.pos.y > 20, `did not jump: ${p.pos.y}`);
+      near(p.airJumps, 1, 0, 'double jump still available');
+    });
+
+    test('a jump pressed just before landing is buffered', () => {
+      const p = createPlayer(vec(0, 40, 0));
+      let pressed = false;
+      let landedThenRose = 0;
+      run(p, [floor], 60, () => {
+        const jump = !pressed && p.pos.y < 10;
+        pressed = pressed || jump;
+        return { jump };
+      }, () => { if (pressed && p.vel.y > 0) landedThenRose = Math.max(landedThenRose, p.pos.y); });
+      check(landedThenRose > 40, `no buffered jump: ${landedThenRose}`);
+      near(p.airJumps, 1, 0, 'double jump untouched');
+    });
+
+    test('holding longer goes from light to medium to heavy', () => {
+      const { TIMING, HOLDS, createSword, attack, letGo, update } = G1.sword;
+      const swing = (held) => {
+        const s = createSword();
+        attack(s);
+        let last = 0;
+        let released = null;
+        for (let t = 0; t < 2 && released === null; t += 0.01) {
+          if (t >= held) letGo(s);
+          update(s, 0.01);
+          if (s.phase === 'release') released = t;
+          else check(s.progress >= last, 'windup went backwards when it got heavier');
+          last = s.progress;
+        }
+        return { weight: s.weight, windup: released };
+      };
+      for (const [weight, held, name] of [
+        [0, HOLDS[1] - 0.05, 'light'], [1, HOLDS[2] - 0.05, 'medium'], [2, 2, 'heavy'],
+      ]) {
+        const result = swing(held);
+        near(result.weight, weight, 0, `${name} weight`);
+        near(result.windup, TIMING[name].windup, 0.02, `${name} windup`);
+      }
+    });
+
+    test('ball bounces lower each time and comes to rest', () => {
+      const { createBall, step, CONFIG: { radius } } = G1.ball;
+      const ball = createBall(vec(0, 400, 0));
+      ball.vel = vec(300, 0, 0);
+      const apexes = [];
+      let rising = false;
+      for (let i = 0; i < 1500; i++) {
+        step(ball, [floor], dt);
+        if (rising && ball.vel.y <= 0) apexes.push(ball.pos.y);
+        rising = ball.vel.y > 0;
+      }
+      check(apexes.length >= 3 && apexes[0] < 300 && apexes[1] < apexes[0] * 0.8, `apexes ${apexes.map(Math.round)}`);
+      check(ball.onGround && Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z) < 1, `still moving: ${JSON.stringify(ball.vel)}`);
+      near(ball.pos.y, radius, 0.1, 'resting height');
+    });
+
+    test('air slows the ball gradually, more at higher speed', () => {
+      const { createBall, step } = G1.ball;
+      const kept = (speed) => {
+        const ball = createBall(vec(0, 5000, 0));
+        ball.vel = vec(speed, 0, 0);
+        for (let i = 0; i < 66; i++) step(ball, [], dt);
+        return ball.vel.x / speed;
+      };
+      check(kept(1500) < kept(500) && kept(500) < 0.95 && kept(1500) > 0.5, `${kept(500)} ${kept(1500)}`);
+    });
+
+    test('heavier and closer-to-base hits are stronger, and a fast incoming ball comes back faster', () => {
+      const { createBall, hit } = G1.ball;
+      const ahead = vec(1, 0, 0);
+      const speed = (weight, u, incoming = 0) => {
+        const ball = createBall(vec(0, 50, 0));
+        ball.vel = vec(incoming, 0, 0);
+        return hit(ball, ahead, weight, u);
+      };
+      check(speed(0, 0.5) < speed(1, 0.5) && speed(1, 0.5) < speed(2, 0.5), 'weight');
+      check(speed(1, 0) > speed(1, 0.5) && speed(1, 0.5) > speed(1, 1), 'base beats tip');
+      check(speed(1, 0.5, -800) > speed(1, 0.5) + 400, 'incoming speed returned');
+    });
+
+    test('the ball is sent where the sword was going', () => {
+      const { hitDirection } = G1.ball;
+      const look = vec(1, 0, 0);
+      check(hitDirection(vec(0, 0, 1), look).z > 0.5, 'rightward cut');
+      check(hitDirection(vec(0, 0, -1), look).z < -0.5, 'leftward cut');
+      check(hitDirection(vec(0, 1, 0), look).y > 0.5, 'upward cut');
+      check(hitDirection(vec(0, -1, 0), look).y < -0.3, 'overhead');
+    });
+
+    test('a fast ball never ends up inside the map', () => {
+      const { createBall, step, grab, launch, CONFIG: { radius } } = G1.ball;
+      const { brushes, ballSpawn, killY } = G1.map;
+      let seed = 11;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const around = () => vec(random() - 0.5, random() - 0.4, random() - 0.5);
+      let ball = createBall(ballSpawn);
+      for (let i = 0; i < 20000; i++) {
+        if (i % 100 === 0) {
+          grab(ball);
+          launch(ball, around(), around(), 2, random());
+        }
+        step(ball, brushes, dt);
+        if (ball.pos.y < killY) ball = createBall(ballSpawn);
+        const inside = sphereTrace(brushes, ball.pos, ball.pos, radius - 1).startSolid;
+        check(!inside, `inside the map at ${JSON.stringify(ball.pos)}`);
+      }
+    });
+
+    test('a slow ball is overridden more, a still one completely', () => {
+      const { createBall, hit, CONFIG: { slowSpeed } } = G1.ball;
+      const after = (vz) => {
+        const ball = createBall(vec(0, 50, 0));
+        ball.vel = vec(0, 0, vz);
+        hit(ball, vec(1, 0, 0), 1, 0.5);
+        return ball.vel;
+      };
+      const kept = (vz) => after(vz).z / vz;
+      near(after(0).z, 0, 0, 'still ball');
+      check(kept(20) < 0.05 && kept(slowSpeed / 2) < kept(slowSpeed) - 0.05, `slow: ${kept(20)} ${kept(slowSpeed / 2)}`);
+      near(kept(800), kept(slowSpeed), 1e-9, 'fast balls keep the same share as before');
+    });
+
+    test('a gripped ball waits, then launches from the velocity it was caught with', () => {
+      const { createBall, step, grab, launch, hit, hitDirection } = G1.ball;
+      const caught = createBall(vec(0, 300, 0));
+      caught.vel = vec(-900, 0, 0);
+      const plain = createBall(vec(0, 300, 0));
+      plain.vel = vec(-900, 0, 0);
+      grab(caught);
+      for (let i = 0; i < 20; i++) step(caught, [floor], dt);
+      near(caught.pos.y, 300, 0, 'held in place');
+      const swing = vec(0, 0, 1);
+      const look = vec(1, 0, 0);
+      near(launch(caught, swing, look, 1, 0.2), hit(plain, hitDirection(swing, look), 1, 0.2), 1e-6, 'speed');
+      check(!caught.held && caught.vel.x > 200 && caught.vel.z > 200, `not launched: ${JSON.stringify(caught.vel)}`);
+    });
+
+    test('a curveball swings out any way you swung and comes back to where you aim', () => {
+      const { createBall, step, grab, launch } = G1.ball;
+      // Fired along +x, so the bulge shows up in y and z.
+      const throwIt = (u, swing, height = 300, clearance = Infinity) => {
+        const ball = createBall(vec(0, height, 0));
+        const target = vec(700, height, 0);
+        grab(ball);
+        launch(ball, swing, vec(1, 0, 0), 1, u, target, clearance);
+        const curved = !!ball.curve;
+        let closest = Infinity;
+        const bulge = { up: 0, down: 0, along: 0 };
+        for (let i = 0; i < 200 && ball.pos.x <= target.x; i++) {
+          step(ball, [], dt);
+          closest = Math.min(closest, Math.hypot(ball.pos.x - target.x, ball.pos.y - target.y, ball.pos.z - target.z));
+          bulge.up = Math.max(bulge.up, ball.pos.y - height);
+          bulge.down = Math.min(bulge.down, ball.pos.y - height);
+          const along = (ball.pos.y - height) * swing.y + ball.pos.z * swing.z;
+          bulge.along = Math.max(bulge.along, along);
+        }
+        return { curved, closest, bulge };
+      };
+      const diagonal = Math.SQRT1_2;
+      for (const [name, swing] of [
+        ['right', vec(0, 0, 1)], ['left', vec(0, 0, -1)], ['up', vec(0, 1, 0)], ['down', vec(0, -1, 0)],
+        ['up-right', vec(0, diagonal, diagonal)], ['down-left', vec(0, -diagonal, -diagonal)],
+      ]) {
+        const shot = throwIt(0.8, swing);
+        check(shot.curved && shot.closest < 45, `${name} missed by ${shot.closest}`);
+        check(shot.bulge.along > 40, `${name} bulged only ${shot.bulge.along}`);
+      }
+      // An overhead on a ball on the floor has no room to dip, so it hooks over the top.
+      const floorShot = throwIt(0.8, vec(0, -1, 0), 16, 0);
+      check(floorShot.bulge.up > 40 && floorShot.bulge.down > -20 && floorShot.closest < 45,
+        `floor overhead: ${JSON.stringify(floorShot)}`);
+      check(!throwIt(0.2, vec(0, 0, 1)).curved, 'a base hit curved');
+    });
+
+    test('aim assist nudges near misses and leaves wide shots alone', () => {
+      const { createBall, assist } = G1.ball;
+      const shoot = (heading) => {
+        const ball = createBall(vec(0, 50, 0));
+        ball.vel = vec(Math.cos(heading) * 700, 0, Math.sin(heading) * 700);
+        assist(ball, vec(600, 36, 0));
+        return Math.atan2(ball.vel.z, ball.vel.x);
+      };
+      check(Math.abs(shoot(0.2)) < 0.12 && Math.abs(shoot(0.2)) > 0.02, `near: ${shoot(0.2)}`);
+      near(shoot(1.2), 1.2, 1e-9, 'wide');
+    });
+
+    test('the dummy lobs the ball back to you', () => {
+      const { createBall, step, sendBack } = G1.ball;
+      for (const [distance, incoming] of [[150, 500], [600, 1200], [1200, 3000]]) {
+        const ball = createBall(vec(distance, 40, 0));
+        const target = vec(0, 48, 0);
+        sendBack(ball, target, incoming);
+        let closest = Infinity;
+        for (let i = 0; i < 300; i++) {
+          step(ball, [], dt);
+          closest = Math.min(closest, Math.hypot(ball.pos.x - target.x, ball.pos.y - target.y));
+        }
+        check(closest < 40, `missed from ${distance} by ${closest}`);
+      }
+    });
+
+    test('being knocked back carries much further than running would', () => {
+      const slide = (hit) => {
+        const p = standing([floor]);
+        if (hit) knock(p, vec(600, 200, 0));
+        else p.vel = vec(600, 0, 0);
+        run(p, [floor], 80);
+        return p.pos.x;
+      };
+      check(slide(true) > slide(false) * 2, `${slide(true)} vs ${slide(false)}`);
+    });
+
+    test('only a fast ball that is not your own fresh shot hits you, and damage builds up', () => {
+      const { createMatch, ballStrikes, knockback, fall } = G1.arena;
+      const fighter = { pos: vec(0, 0, 0) };
+      const ball = { pos: vec(20, 40, 0), vel: vec(-700, 0, 0), owner: 'you', ownerTime: 1 };
+      check(!ballStrikes(ball, fighter, 'you', 72, 16, 1.2), 'own shot');
+      check(ballStrikes(ball, fighter, 'bot', 72, 16, 1.2), 'their shot');
+      check(ballStrikes(ball, fighter, 'you', 72, 16, 3), 'own shot coming back');
+      check(!ballStrikes({ ...ball, vel: vec(-100, 0, 0) }, fighter, 'bot', 72, 16, 3), 'slow ball');
+
+      const match = createMatch();
+      const first = knockback(match, 'bot', vec(700, 0, 0));
+      const second = knockback(match, 'bot', vec(700, 0, 0));
+      check(first.x > 0 && first.y > 140 && second.x > first.x * 1.1, `${first.x} ${second.x}`);
+      for (let i = 0; i < 5; i++) fall(match, 'bot');
+      check(match.score.you === 5 && match.winner === 'you' && match.percent.bot === 0, JSON.stringify(match));
+    });
+
+    test('the AI gets to the ball and sends it over the net at you', () => {
+      const { createBrain, think } = G1.ai;
+      const { playerBrushes, ballBrushes, arena } = G1.map;
+      for (const level of ['easy', 'hard']) {
+        let seed = 5;
+        const brain = createBrain(level, () => (seed = (seed * 16807) % 2147483647) / 2147483647);
+        const bot = createPlayer(arena.botSpawn);
+        const target = createPlayer(arena.playerSpawn);
+        const ball = G1.ball.createBall(arena.serve.bot);
+        let shot = null;
+        for (let i = 0; i < 1500 && !shot; i++) {
+          const { cmd, event } = think(brain, bot, ball, target, arena, dt);
+          move(bot, cmd, playerBrushes, dt);
+          G1.ball.push(ball, bot, CONFIG.standHeight, ballBrushes);
+          G1.ball.step(ball, ballBrushes, dt);
+          check(bot.pos.x > arena.net.x, 'the AI crossed the net');
+          if (event?.type === 'hit') shot = event;
+        }
+        check(shot, `${level} never hit the ball`);
+        const off = Math.hypot(shot.aim.x - target.pos.x, shot.aim.z - target.pos.z);
+        check(off < (level === 'hard' ? 60 : 260), `${level} aimed ${off} away`);
+        G1.ball.drive(ball, shot.aim, 700, arena.net);
+        check(G1.ball.crossingHeight(ball, arena.net.x) > arena.net.top, 'the AI shot hits the net');
+      }
+    });
+
+    test('a ball lofted over the net keeps its direction', () => {
+      const { createBall, clearNet, crossingHeight, CONFIG: { radius } } = G1.ball;
+      const { net } = G1.map.arena;
+      for (const distance of [120, 400, 650]) {
+        const ball = createBall(vec(net.x - distance, net.top - 90, 0));
+        ball.vel = vec(700, 0, 200);
+        check(crossingHeight(ball, net.x) < net.top, 'would already clear');
+        clearNet(ball, net);
+        check(crossingHeight(ball, net.x) >= net.top + radius, `clipped from ${distance}`);
+        near(ball.vel.x, 700, 0, 'forward speed');
+        near(ball.vel.z, 200, 0, 'sideways speed');
+      }
+    });
+
+    test('invisible walls keep the ball in, but players can fall off', () => {
+      const { createBall, step, CONFIG: { radius } } = G1.ball;
+      const { playerBrushes, ballBrushes, arena: { center, half, net } } = G1.map;
+      for (const [vx, vz] of [[2000, 300], [-2000, -900], [300, 2000], [-200, -2000]]) {
+        const ball = createBall(vec(-300, center.y + 60, center.z));
+        ball.vel = vec(vx, 400, vz);
+        for (let i = 0; i < 400; i++) {
+          step(ball, ballBrushes, dt);
+          check(Math.abs(ball.pos.x - center.x) <= half - radius + 1 && Math.abs(ball.pos.z - center.z) <= half - radius + 1
+            && ball.pos.y > center.y, `escaped to ${JSON.stringify(ball.pos)}`);
+        }
+      }
+      const p = createPlayer(vec(-500, center.y + 1, center.z));
+      run(p, playerBrushes, 200, { forward: 1, yaw: -EAST });
+      check(p.pos.y < center.y - 200, `did not fall: ${JSON.stringify(p.pos)}`);
+      const atNet = createPlayer(vec(-300, center.y + 1, center.z));
+      run(atNet, playerBrushes, 200, (i) => ({ forward: 1, jump: i % 30 < 15 }));
+      check(atNet.pos.x < net.x, `crossed the net to ${atNet.pos.x}`);
+    });
+
+    test('the AI climbs back after being knocked off', () => {
+      const { createBrain, think } = G1.ai;
+      const { playerBrushes, arena } = G1.map;
+      const brain = createBrain('normal', () => 0.3);
+      const bot = createPlayer(vec(arena.center.x + arena.half + 100, arena.center.y + 40, arena.center.z));
+      brain.side = 1;
+      const ball = G1.ball.createBall(arena.serve.bot);
+      for (let i = 0; i < 150; i++) {
+        move(bot, think(brain, bot, ball, createPlayer(arena.playerSpawn), arena, dt).cmd, playerBrushes, dt);
+      }
+      check(bot.pos.y >= arena.center.y - 1 && bot.pos.x < arena.center.x + arena.half, JSON.stringify(bot.pos));
+    });
+
+    test('style rewards variety, fades, and drains', () => {
+      const { createStyle, award, update, rank } = G1.style;
+      const style = createStyle();
+      const first = award(style, 'STRIKE', 100);
+      check(award(style, 'STRIKE', 100) < first && award(style, 'DEFLECT', 100) === 100, 'repeats count less');
+      check(rank(style).letter === 'C', rank(style).letter);
+      for (let i = 0; i < 600; i++) update(style, 0.05);
+      check(style.points === 0 && rank(style).letter === 'D', `${style.points}`);
+    });
+
+    test('mouse flick picks the swing direction', () => {
+      const { createSword, look, attack, letGo, update } = G1.sword;
+      const s = createSword();
+      const swing = (dx, dy) => {
+        look(s, dx, dy, 0.001);
+        attack(s);
+        letGo(s);
+        const angle = s.angle;
+        for (let i = 0; i < 200; i++) update(s, 0.01);
+        check(s.phase === 'idle', `stuck in ${s.phase}`);
+        return angle;
+      };
+      near(swing(40, 0), 0, 0.01, 'rightward');
+      near(swing(0, 40), -Math.PI / 2, 0.01, 'overhead');
+      near(swing(1, 0), -Math.PI / 2, 0.01, 'tiny movement keeps the last direction');
+      near(swing(-30, -30), Math.PI * 0.75, 0.01, 'diagonal');
+    });
+
+    test('a click during the cut chains a combo', () => {
+      const { TIMING, createSword, look, attack, letGo, update } = G1.sword;
+      const s = createSword();
+      const click = () => { attack(s); letGo(s); };
+      const { windup, whip, slice, follow } = TIMING.light;
+      click();
+      click();
+      update(s, windup + 0.01);
+      check(s.phase === 'release' && s.queued === null, 'windup clicks should be ignored');
+      click();
+      look(s, 40, 0, 0.001); // aimed just after the click
+      update(s, whip + slice + follow);
+      check(s.phase === 'windup' && s.swings === 2, `no combo: ${s.phase}`);
+      near(s.angle, 0, 0.01, 'combo direction');
+    });
+
+    test('the swing can still be aimed just after clicking, but not later', () => {
+      const { AIM_GRACE, createSword, look, attack, update } = G1.sword;
+      const s = createSword();
+      attack(s);
+      update(s, AIM_GRACE / 2);
+      look(s, 0, 30, 0.001);
+      near(s.angle, -Math.PI / 2, 0.01, 'aimed after the click');
+      near(s.drag, 0, 0, 'aiming movement is not drag');
+      update(s, AIM_GRACE);
+      look(s, 60, 0, 0.001);
+      near(s.angle, -Math.PI / 2, 0.01, 'locked after the grace period');
+    });
+
+    test('dragging with the swing keeps the blade cutting longer', () => {
+      const { TIMING, DRAG_TIME, createSword, look, attack, letGo, update } = G1.sword;
+      // The default swing travels left, so negative mouse x moves with it.
+      const releaseTime = (mouse) => {
+        const s = createSword();
+        attack(s);
+        letGo(s);
+        update(s, TIMING.light.windup + 0.001);
+        let time = 0;
+        let last = 0;
+        for (let i = 0; s.phase === 'release'; i++) {
+          look(s, mouse(i), 0, 0.001);
+          check(s.progress >= last, 'blade went backwards');
+          last = s.progress;
+          update(s, 0.01);
+          time += 0.01;
+        }
+        return time;
+      };
+      const base = TIMING.light.whip + TIMING.light.slice + TIMING.light.follow;
+      near(releaseTime(() => 0), base, 0.011, 'no drag');
+      near(releaseTime((i) => (i === 0 ? -785 : 0)), base + DRAG_TIME / 2, 0.011, 'half drag');
+      near(releaseTime((i) => (i < 8 ? -250 : 0)), base + DRAG_TIME, 0.011, 'full drag is capped');
+      near(releaseTime(() => 30), base, 0.011, 'moving against the swing');
+      check(releaseTime((i) => (i % 2 ? 100 : -100)) < base + 0.04, 'shaking the mouse should not count');
+    });
+
+    test('a parry turns back a ball in front, not one behind or slow', () => {
+      const { canParry } = G1.combat;
+      const me = vec(0, 0, 0);
+      const ball = G1.ball.createBall(vec(70, 40, 0));
+      ball.vel = vec(-1500, 0, 0);
+      check(canParry(ball, me, EAST, dt), 'missed one in front');
+      check(!canParry(ball, me, -EAST, dt), 'parried one behind');
+      ball.vel = vec(-100, 0, 0);
+      check(!canParry(ball, me, EAST, dt), 'parried a slow ball');
+      ball.pos = vec(100, 40, 0);
+      ball.vel = vec(-2000, 0, 0);
+      check(canParry(ball, me, EAST, dt), 'a fast ball slipped through between ticks');
+      near(G1.combat.timeToImpact(ball, me), 0.05, 0.001, 'time to impact');
+    });
+
+    test('rallies speed returns up and slow balls start over', () => {
+      const { countDeflect, heat, parrySpeed, CONFIG: c } = G1.combat;
+      near(countDeflect(4, 900, 300), 5, 0, 'count');
+      near(countDeflect(4, 100, 300), 1, 0, 'reset');
+      check(heat(6) > heat(2) && heat(100) === 1 + c.heatMax, 'heat');
+      check(parrySpeed(900, true, 3) > parrySpeed(900, false, 3), 'perfect is faster');
+      check(parrySpeed(900, false, 6) > parrySpeed(900, false, 2), 'rally is faster');
+    });
+
+    test('a parry raises a short guard, then commits; a parried sword can riposte', () => {
+      const { createSword, guard, parrying, parried, attack, letGo, update, PARRY, TIMING } = G1.sword;
+      const s = createSword();
+      check(guard(s) === 'parry' && parrying(s), 'no parry');
+      attack(s);
+      check(s.phase === 'parry', 'attacked out of an active parry');
+      update(s, PARRY.window + 0.01);
+      check(!parrying(s) && guard(s) === null, 'parry never ends');
+      update(s, 1);
+      check(s.phase === 'idle', s.phase);
+      guard(s);
+      parried(s);
+      attack(s);
+      letGo(s);
+      update(s, PARRY.riposteWindup + 0.01);
+      check(s.phase === 'release', `riposte windup took ${TIMING.light.windup}: ${s.phase}`);
+    });
+
+    test('right click during a windup feints', () => {
+      const { createSword, guard, attack, update, PARRY } = G1.sword;
+      const s = createSword();
+      attack(s);
+      update(s, 0.1);
+      check(guard(s) === 'feint' && s.phase === 'recovery', s.phase);
+      update(s, PARRY.feint + 0.01);
+      check(s.phase === 'idle', `not idle after feint: ${s.phase}`);
+    });
+
+    test('a topspin drive clears the net fast and dives onto its target', () => {
+      const { createBall, drive, step, crossingHeight, CONFIG: { radius } } = G1.ball;
+      const { arena } = G1.map;
+      const floor = arena.center.y;
+      // From the back court, right beside the net, and a slow one.
+      for (const [x, speed] of [[-350, 1400], [-30, 1000], [-200, 600]]) {
+        const ball = createBall(vec(x, floor + 17, arena.center.z));
+        const target = vec(350, floor + 40, arena.center.z);
+        drive(ball, target, speed, arena.net);
+        check(crossingHeight(ball, arena.net.x) >= arena.net.top + radius, `clips the net from ${x}`);
+        for (let i = 0; i < 300 && ball.pos.x < target.x; i++) step(ball, G1.map.ballBrushes, dt);
+        near(ball.pos.y, target.y, 45, `height at target from ${x}`);
+        near(ball.pos.z, target.z, 5, 'sideways');
+      }
+    });
+
+    test('the AI blocks fast balls heading for it, better if it is a better fighter', () => {
+      const { createBrain, think } = G1.ai;
+      const { arena } = G1.map;
+      const blocks = (level, params) => {
+        let seed = 11;
+        const brain = createBrain(level, () => (seed = (seed * 16807) % 2147483647) / 2147483647, params);
+        const bot = createPlayer(arena.botSpawn);
+        let count = 0;
+        for (let i = 0; i < 200; i++) {
+          brain.judged = false;
+          const ball = G1.ball.createBall(vec(arena.botSpawn.x - 45, arena.center.y + 40, arena.center.z));
+          ball.vel = vec(900, 0, 0);
+          if (think(brain, bot, ball, createPlayer(arena.playerSpawn), arena, dt).event?.type === 'parry') count++;
+        }
+        return count;
+      };
+      check(blocks('easy') < blocks('hard'), 'easy blocks as much as hard');
+      near(blocks('normal', { parry: 10 }), 200, 0, 'survival blocker');
+    });
+
+    test('tournament unlocks one opponent at a time and matches end at their win score', () => {
+      const { OPPONENTS, unlocked, record, TOURNAMENT_SCORE } = G1.modes;
+      check(unlocked(0, 0) && !unlocked(0, 1), 'ladder start');
+      near(record(0, 0), 1, 0, 'after first win');
+      near(record(3, 1), 3, 0, 'replaying keeps progress');
+      check(OPPONENTS.every((o) => G1.ai.DIFFICULTY[o.level]), 'unknown difficulty');
+      const match = G1.arena.createMatch(TOURNAMENT_SCORE);
+      for (let i = 0; i < TOURNAMENT_SCORE; i++) G1.arena.fall(match, 'bot');
+      check(match.winner === 'you', 'no winner');
+    });
+
+    test('training moves on only when its goal is met', () => {
+      const { createTutorial, advance, current, finished, STEPS } = G1.tutorial;
+      const t = createTutorial();
+      check(!advance(t, 'parry'), 'wrong goal advanced');
+      check(!advance(t, 'walk', 100) && advance(t, 'walk', 400), 'walk step');
+      for (const step of STEPS.slice(1)) advance(t, step.goal, step.amount);
+      check(finished(t) && current(t).title.includes('complete'), current(t).title);
+    });
+
+    test('steps up 16 unit stairs but not a 40 unit ledge', () => {
+      const up = standing(G1.map.brushes, -300, 478);
+      let highest = 0;
+      run(up, G1.map.brushes, 140, { forward: 1 }, () => { highest = Math.max(highest, up.pos.y); });
+      near(highest, 192, 0.1, 'deck height');
+
+      const ledge = box(100, 0, -100, 400, 40, 100);
+      const p = run(standing([floor, ledge]), [floor, ledge], 100, { forward: 1 });
+      near(p.pos.x, 100 - CONFIG.halfWidth, 0.1, 'blocked at the ledge');
+    });
+
+    test('walkable ramp can be climbed', () => {
+      const p = standing(G1.map.brushes, -750, -530);
+      let slowest = Infinity;
+      run(p, G1.map.brushes, 150, { forward: 1 }, () => {
+        if (p.pos.y > 1) slowest = Math.min(slowest, speed(p));
+      });
+      check(p.onGround, 'not on ground');
+      near(p.pos.y, 128, 0.1, 'ledge height');
+      check(slowest > 230, `slowed down on the ramp: ${slowest}`);
+    });
+
+    test('tunnel needs crouching and blocks standing up inside', () => {
+      const { brushes } = G1.map;
+      const blocked = run(standing(brushes, -750, 280), brushes, 150, { forward: 1 });
+      check(blocked.pos.x < -660, `walked in standing: ${blocked.pos.x}`);
+      const p = run(standing(brushes, -700, 280), brushes, 90, { forward: 1, duck: true });
+      check(p.pos.x > -640 && p.pos.x < -440, `not inside: ${p.pos.x}`);
+      run(p, brushes, 10);
+      check(p.ducked, 'stood up inside the tunnel');
+    });
+
+    test('steep ramps are surfed, not stood on', () => {
+      const wedge = prism([[0, 0], [280, 0], [140, 192]], -2000, 2000);
+      const p = createPlayer(vec(70, 180, 0));
+      let grounded = false;
+      run(p, [wedge], 40, {}, () => { grounded = grounded || p.onGround; });
+      check(!grounded, 'stood on the surf ramp');
+      check(p.pos.x < 70 && p.vel.x < -100 && p.vel.y < -100, `did not slide: ${JSON.stringify(p)}`);
+    });
+
+    test('never ends up inside the map while bouncing around it', () => {
+      const { brushes, spawn } = G1.map;
+      let seed = 7;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      let cmd;
+      const p = createPlayer(spawn);
+      run(p, brushes, 20000, (i) => {
+        if (p.pos.y < G1.map.killY) Object.assign(p, createPlayer(spawn));
+        if (i % 30 === 0) {
+          cmd = {
+            forward: random() < 0.8 ? 1 : -1, side: Math.round(random() * 2 - 1), yaw: random() * 7,
+            jump: random() < 0.5, duck: random() < 0.3, slam: random() < 0.2, sprint: random() < 0.5, autoHop: true,
+          };
+        }
+        return cmd;
+      }, () => {
+        const height = p.ducked ? CONFIG.duckHeight : CONFIG.standHeight;
+        check(!trace(brushes, p.pos, p.pos, height).startSolid, `stuck at ${JSON.stringify(p.pos)}`);
+      });
+    });
+
+    const failed = results.filter((r) => !r.ok).length;
+    document.getElementById('summary').textContent =
+      failed ? `${failed} of ${results.length} tests failed` : `All ${results.length} tests passed`;
+    document.getElementById('out').textContent = '';
+    for (const r of results) {
+      const line = document.createElement('div');
+      line.className = r.ok ? 'pass' : 'fail';
+      line.textContent = `${r.ok ? '✔' : '✘'} ${r.name}${r.ok ? '' : ` — ${r.error}`}`;
+      document.getElementById('out').append(line);
+    }
+  </script>
+</body>
+</html>

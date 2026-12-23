@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skycourt</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="loading">Loading…</div>
+
+  <div id="hud" class="hidden">
+    <div id="flash"></div>
+    <div id="crosshair"></div>
+    <div id="warning" class="hidden"></div>
+    <div id="guard" class="hidden"></div>
+    <div id="ball-arrow" class="hidden"></div>
+    <div id="aim"><i></i></div>
+    <div id="charge" class="hidden"><div><b id="charge-fill"></b><i></i></div><span id="charge-label"></span></div>
+    <div id="hit"></div>
+    <div id="banner"></div>
+    <div id="arena" class="hidden">
+      <div class="side you"><small id="name-you">YOU</small><b id="score-you">0</b><span id="percent-you">0%</span></div>
+      <div class="vs">–</div>
+      <div class="side bot"><small id="bot-label">AI</small><b id="score-bot">0</b><span id="percent-bot">0%</span></div>
+    </div>
+    <div id="rally" class="hidden"><b>RALLY <span id="rally-count"></span></b><small id="rally-speed"></small></div>
+    <div id="objective" class="hidden"><small id="objective-step"></small><b id="objective-title"></b><p id="objective-text"></p></div>
+    <div id="style" class="hidden"><b id="style-rank">D</b><div class="meter"><i id="style-fill"></i></div><pre id="style-list"></pre></div>
+    <div id="dev" class="hidden"></div>
+    <div id="speedometer"><b id="speed">0</b> u/s<small id="state"></small></div>
+  </div>
+
+  <div id="menu" class="hidden title">
+    <div class="panel" data-screen="main">
+      <h1>SKYCOURT</h1>
+      <p class="sub">One ball. Big sword. Don't fall.</p>
+      <div class="stack">
+        <button class="primary" data-action="tournament">Tournament</button>
+        <button data-action="screen" data-arg="quick">Quick match</button>
+        <button data-action="survival">Survival <small id="best"></small></button>
+        <button data-action="tutorial">Training</button>
+        <button data-action="practice">Free practice</button>
+      </div>
+      <div class="row">
+        <button class="secondary" data-action="screen" data-arg="controls">Controls</button>
+        <button class="secondary" data-action="screen" data-arg="settings">Settings</button>
+      </div>
+      <p id="error" class="error"></p>
+    </div>
+
+    <div class="panel hidden" data-screen="quick">
+      <h2>Quick match</h2>
+      <p class="sub">First to 5 ring-outs.</p>
+      <div class="stack">
+        <button data-action="quick" data-arg="easy">Easy</button>
+        <button data-action="quick" data-arg="normal">Normal</button>
+        <button data-action="quick" data-arg="hard">Hard</button>
+      </div>
+      <button class="secondary" data-action="back">Back</button>
+    </div>
+
+    <div class="panel hidden" data-screen="tournament">
+      <h2>Tournament</h2>
+      <p class="sub">Five challengers. First to 3 ring-outs each.</p>
+      <ol id="ladder"></ol>
+      <p id="champion"></p>
+      <button class="primary" data-action="fight">Fight</button>
+      <button class="secondary" data-action="back">Back</button>
+    </div>
+
+    <div class="panel hidden" data-screen="pause">
+      <h2>Paused</h2>
+      <div class="stack">
+        <button class="primary" data-action="resume">Resume</button>
+        <button id="restart" data-action="restart">Restart match</button>
+        <button data-action="screen" data-arg="controls">Controls</button>
+        <button data-action="screen" data-arg="settings">Settings</button>
+        <button data-action="quit">Main menu</button>
+      </div>
+      <p id="pause-error" class="error"></p>
+    </div>
+
+    <div class="panel hidden" data-screen="results">
+      <h2 id="result-title"></h2>
+      <p class="sub" id="result-sub"></p>
+      <dl id="result-stats"></dl>
+      <div class="stack">
+        <button id="result-next" class="primary" data-action="next">Next opponent</button>
+        <button data-action="rematch">Play again</button>
+        <button class="secondary" data-action="quit">Main menu</button>
+      </div>
+    </div>
+
+    <div class="panel wide hidden" data-screen="controls">
+      <h2>Controls</h2>
+      <dl>
+        <dt>Left click</dt><dd>Swing. Flick the mouse first to choose the direction</dd>
+        <dt>Hold left click</dt><dd>Medium attack; keep holding for a heavy</dd>
+        <dt>Keep moving</dt><dd>Drag the mouse the way you swing to stretch the cut</dd>
+        <dt>Right click</dt><dd>Parry just before the ball hits you, or feint a windup</dd>
+        <dt>WASD / Shift</dt><dd>Move / sprint</dd>
+        <dt>Space / wheel</dt><dd>Jump, then Space again to double jump</dd>
+        <dt>C / Ctrl</dt><dd>Crouch; Ctrl in mid-air to ground slam</dd>
+        <dt>M</dt><dd>Mute</dd>
+        <dt>Esc</dt><dd>Pause</dd>
+      </dl>
+      <p class="tip">The ball goes where your sword is going. Base hits are hardest; tip hits curve back to your crosshair. Every return in a rally makes it faster. A parry raised at the last instant is <b>perfect</b>, and a quick click right after is a riposte.</p>
+      <p class="tip">Nobody crosses the net. Shots from below it are lofted or dipped over; hit from above in mid-air to <b>spike</b>. Knock your opponent off the court. Each hit they take launches them further.</p>
+      <button class="secondary" data-action="back">Back</button>
+    </div>
+
+    <div class="panel hidden" data-screen="settings">
+      <h2>Settings</h2>
+      <label>Sensitivity <input id="sensitivity" type="range" min="0.2" max="8" step="0.1"> <output id="sensitivity-value"></output></label>
+      <label>Effects <input id="sfx-volume" type="range" min="0" max="1" step="0.05"> <output id="sfx-volume-value"></output></label>
+      <label>Music <input id="music-volume" type="range" min="0" max="1" step="0.05"> <output id="music-volume-value"></output></label>
+      <button class="secondary" data-action="back">Back</button>
+    </div>
+  </div>
+
+  <script src="js/movement.js"></script>
+  <script src="js/map.js"></script>
+  <script src="js/ball.js"></script>
+  <script src="js/combat.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/arena.js"></script>
+  <script src="js/style.js"></script>
+  <script src="js/modes.js"></script>
+  <script src="js/tutorial.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/props.js"></script>
+  <script src="js/sword.js"></script>
+  <script src="js/viewmodel.js"></script>
+  <script src="js/match.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/game.js"></script>
+  <script type="module">
+    try {
+      window.G1.start(await import('three'));
+    } catch (e) {
+      console.error(e);
+      document.getElementById('loading').textContent =
+        'Could not start the game. It needs WebGL and an internet connection (three.js is loaded from a CDN).';
+    }
+  </script>
+</body>
+</html>
